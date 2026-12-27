@@ -274,7 +274,7 @@ function render(state) {
   // レギュレーションラベル生成
   const rm = state.regMode || 'match';
   const rn = state.regN || 2;
-  const regLabel = rm === 'eleven' ? `11先${state.elevenExtended ? ' · 延長（2勝差）' : ''}` : rm === 'prime' ? `プライム${state.primeExtended ? ' · ' + (state.currentSet || 1) + '/8セット' : ''}` : rm === 'uniform' ? `${state.finalTargetScore || rn*50}点均一 · ${state.currentSet || 1}セット目` : rm === 'first' ? `${rn}セット先取` : rm === 'total' ? `${rn}セット合計` : `${rn}セット勝負`;
+  const regLabel = state.ruleProfile==='smol-pre'?'S-möl 予選':state.ruleProfile==='smol-final'?'S-möl 決勝T・'+rn+'先':rm === 'eleven' ? `11先${state.elevenExtended ? ' · 延長（2勝差）' : ''}` : rm === 'prime' ? `プライム${state.primeExtended ? ' · ' + (state.currentSet || 1) + '/8セット' : ''}` : rm === 'uniform' ? `${state.finalTargetScore || rn*50}点均一 · ${state.currentSet || 1}セット目` : rm === 'first' ? `${rn}セット先取` : rm === 'total' ? `${rn}セット合計` : `${rn}セット勝負`;
   // 大会名がなくてもレギュ名は常に表示
   const titleHtml = `<div class="game-title-bar">
     ${state.gameName ? `<span class="game-title-name">${esc(state.gameName)}</span>` : ''}
@@ -308,7 +308,7 @@ function buildTeamsGrid(state) {
   const count = state.teams.length;
   const curId = state.teams[state.currentTeamIdx]?.id;
   const activeCount = state.teams.filter(t => !t.isEliminated).length;
-  const turnNum = Math.floor((state.turnCount || 0) / Math.max(1, activeCount)) + 1;
+  const turnNum = state.turnNumber ?? Math.floor((state.turnCount || 0) / Math.max(1, activeCount)) + 1;
   const burstReset = state.regMode === 'uniform' ? state.targetScore - 25 : 25;
 
   const cards = state.teams.map((t, i) => {
@@ -322,7 +322,7 @@ function buildTeamsGrid(state) {
     const headerCls   = isActive ? 'active-header' : 'inactive-header';
     const nameColor   = isActive ? '#fff' : '#4A5568';
     const badgeHtml   = isActive
-      ? `<span class="active-badge">ターン ${turnNum}</span>` : '';
+      ? `<span class="active-badge">ターン ${turnNum}${state.turnLimit?'/'+state.turnLimit:''}</span>` : '';
 
     // スコア: 両方チームカラーで同じ濃さ
     const scoreColor  = t.isEliminated ? '#94A3B8' : color;
@@ -357,10 +357,10 @@ function buildTeamsGrid(state) {
     const setWins = t.setWins || 0;
     const setTotalScore = t.setTotalScore || 0;
     const hasSets = (state.teams.some(tm => (tm.setWins || 0) > 0 || (tm.setTotalScore || 0) > 0));
-    const setWinBadge = hasSets
+    const setWinBadge = state.ruleProfile==='smol-pre'?'':hasSets
       ? `<span style="font-size:10px;font-weight:700;color:${isActive ? '#fff' : color};margin-left:4px;">${setWins}勝</span>`
       : '';
-    const totalBadge = hasSets
+    const totalBadge = state.ruleProfile==='smol-pre'?`<span style="font-size:10px;font-weight:700;color:${isActive?'#fff':color};margin-left:4px;">${t.tournamentPoints??0}pt${Number.isFinite(t.eventPoints)?' / 大会 '+t.eventPoints+'pt':''}</span>`:hasSets
       ? `<span style="font-size:9px;font-weight:700;color:${isActive?'rgba(255,255,255,0.8)':'#6b7280'};margin-left:4px;">計${setTotalScore}</span>`
       : '';
 
@@ -379,7 +379,7 @@ function buildTeamsGrid(state) {
           <div class="progress-wrap">
             <div class="progress-fill" style="width:${pct}%;background:${color};"></div>
           </div>
-          <div class="miss-row">${missDots}</div>
+          <div class="miss-row">${missDots}${state.burstLimit?`<span style="font-size:10px;">超過 ${t.burstCount??0}/${state.burstLimit}</span>`: ''}</div>
           <div class="card-throws" style="--throw-color:${color};--throw-border:${color}60;--throw-fill:${color}20;"${throwChips ? ' role="group" aria-label="直近の投擲"' : ''}>${throwChips}</div>
         </div>
       </div>`;

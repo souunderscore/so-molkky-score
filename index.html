@@ -268,10 +268,16 @@ body.operations-open{overflow:hidden;}
 </div>
 
 
+<div class="modal-bg" id="modal-gasha"><div class="modal">
+  <div class="modal-header"><div class="modal-title">50点上がり</div><button class="modal-close" onclick="closeModal('modal-gasha')" aria-label="閉じる">×</button></div>
+  <p>上がりの投擲は単独？ ガシャ？</p>
+  <div style="display:flex;gap:8px;margin-top:12px;"><button class="btn btn-primary" onclick="confirmGasha(false)">単独</button><button class="btn btn-primary" onclick="confirmGasha(true)">ガシャ（複数本）</button></div>
+</div></div>
 <div class="modal-bg" id="modal-score-edit"><div class="modal">
   <div class="modal-header"><div class="modal-title" id="score-edit-title">投擲の修正</div><button class="modal-close" onclick="closeModal('modal-score-edit')" aria-label="閉じる">×</button></div>
   <p id="score-edit-member" class="member-note"></p>
   <label for="score-edit-value">得点</label><select id="score-edit-value"><option value="0">ミス（0点）</option><option value="1">1点</option><option value="2">2点</option><option value="3">3点</option><option value="4">4点</option><option value="5">5点</option><option value="6">6点</option><option value="7">7点</option><option value="8">8点</option><option value="9">9点</option><option value="10">10点</option><option value="11">11点</option><option value="12">12点</option></select>
+  <div id="score-edit-gasha-row" hidden><label for="score-edit-gasha">倒し方（上がりの場合のみ加点）</label><select id="score-edit-gasha"><option value="single">単独</option><option value="gasha">ガシャ（複数本）</option></select></div>
   <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;"><button class="btn" onclick="closeModal('modal-score-edit')">キャンセル</button><button class="btn btn-primary" onclick="saveScoreEdit()">修正を保存</button></div>
 </div></div>
 
@@ -309,7 +315,118 @@ function elevenExtended(results = S.setResults) {
   }
   return false;
 }
+// 共通ルール。未設定の既存記録は従来どおり無制限・通常の循環順。
+function smolPre(settings=S.settings) { return settings.ruleProfile==='smol-pre'; }
+function smolFinal(settings=S.settings) { return settings.ruleProfile==='smol-final'; }
+function turnLimit(settings=S.settings) { return Number(settings.turnLimit)||0; }
+function burstLimit(settings=S.settings) { return Number(settings.burstLimit)||0; }
+function extendedRules() { return smolPre()||smolFinal()||turnLimit()>0||burstLimit()>0; }
+function limitReached(teams=S.teams) {
+  return turnLimit()>0 && teams.every(t=>t.isEliminated||t.history.length>=turnLimit());
+}
+function cappedLeaders(teams=S.teams) {
+  if(!limitReached(teams))return [];
+  const alive=teams.filter(t=>!t.isEliminated);
+  const high=Math.max(...alive.map(t=>t.score));
+  return alive.filter(t=>t.score===high);
+}
+function pendingSmolTie(teams=S.teams) {return smolFinal()&&cappedLeaders(teams).length>1;}
+function resolveLimit(teams=S.teams) {
+  if(!limitReached(teams))return {ended:false,winnerId:null};
+  const leaders=cappedLeaders(teams);
+  if(smolPre())return {ended:true,winnerId:leaders.at(-1)?.id??null};
+  if(smolFinal()&&leaders.length>1)return {ended:false,winnerId:null};
+  return {ended:true,winnerId:leaders.length===1?leaders[0].id:null};
+}
+function actualFinish(t,goal=50) {
+  const h=t?.history?.at(-1);
+  return !!h&&!t.isEliminated&&!h.burst&&h.points>0&&h.prevScore+h.points===goal;
+}
+function lineRequired(teams=S.teams) {
+  return smolPre()&&teams.length>=3&&teams.every(t=>t.isEliminated||t.history.length>=2)&&
+    (teams[0].history[1]?.scoreAfter??0)>=14;
+}
+function pendingLine() {return lineRequired()&&typeof S.sheetSet?.endlineHasTwo!=='boolean';}
+function setEndline(hasTwo) {
+  if(stream?.active&&!stream.canEdit()||S.phase!=='playing'||!lineRequired())return;
+  S.sheetSet={...currentSetStart(),endlineHasTwo:!!hasTwo};saveState();render();
+}
+function chooseSmolTie(id) {
+  if(stream?.active&&!stream.canEdit()||S.phase!=='playing'||!pendingSmolTie()||!cappedLeaders().some(t=>t.id===id))return;
+  endSet(id);
+}
+function scoreRuleThrow(t,h,goal) {
+  if(h.points===0) {
+    t.missStreak++;
+    if(t.missStreak>=S.settings.maxMiss){t.isEliminated=true;t.score=0;}
+  } else {
+    t.missStreak=0;
+    if(t.score+h.points>goal) {
+      h.burst=true;
+      t.score=uniformMode()?goal-25:RESET_SCORE;
+      if(burstLimit()>0&&t.history.filter(x=>x.burst).length+1>=burstLimit()){t.isEliminated=true;t.score=0;}
+    } else t.score+=h.points;
+  }
+  h.scoreAfter=t.score;t.history.push(h);
+}
+function smolPoints(t,index,winnerId,teams=S.teams,meta=S.sheetSet) {
+  const items=[];
+  const add=(label,points)=>items.push({label,points});
+  if(t.id===winnerId) {
+    if(actualFinish(t)){add('50点上がり',5);add('投擲順',index+1);
+      if(t.history.length===5)add('5ターン上がり',3);
+      const h=t.history.at(-1);
+      if(h.prevScore===49&&h.points===1)add('49点から1番上がり',5);
+      if(h.gasha&&h.points>=3)add('ガシャ上がり',h.points>=7?3:h.points>=5?2:1);
+    } else add('50点未満1位',3);
+  }
+  if(t.isEliminated&&t.missStreak>=S.settings.maxMiss)add('3ミス',-5);
+  const bursts=t.history.filter(h=>h.burst).length;if(bursts)add('バースト × '+bursts,-3*bursts);
+  if(t.score<=25)add('25点以下',-2);else if(t.score<=30)add('30点以下',-1);
+  if((index===1||index===2)&&lineRequired(teams)&&meta?.endlineHasTwo===false)add('エンドライン',-1);
+  return {items,total:items.reduce((n,x)=>n+x.points,0)};
+}
+function smolStats(teamId,results=S.setResults,late=S.smolLate) {
+  const scores=(results||[]).map(r=>r.scores.find(sc=>sc.teamId===teamId)).filter(Boolean);
+  const items=scores.flatMap(sc=>sc.smol?.items||[]);if(late)items.push({label:'55分超過',points:-2});
+  const count=label=>items.filter(i=>i.label===label).length;
+  return {points:items.reduce((n,i)=>n+i.points,0), finishes:count('50点上がり'),ones:count('49点から1番上がり'),fives:count('5ターン上がり'),penalties:-items.filter(i=>i.points<0).reduce((n,i)=>n+i.points,0)};
+}
+function setSmolLate(late) {
+  if(stream?.active&&!stream.canEdit()||!smolPre()||S.phase==='setup')return;
+  S.smolLate=!!late;
+  const saved=S.history.find(g=>g.id===S.archivedRecordId);
+  if(saved)saved.smolLate=S.smolLate;
+  saveState();render();
+}
+function smolLateControl(){
+  return smolPre()?`<button class="btn btn-gray btn-block" style="margin-bottom:8px" onclick="showConfirm('${S.smolLate?'55分超過の全員−2ptを取り消しますか？':'主催者の55分超過判定により全員に−2ptを適用しますか？'}',()=>setSmolLate(${!S.smolLate}))">${S.smolLate?'55分超過 −2pt適用済み（取り消す）':'55分超過ペナルティ（手動）'}</button>`:'';
+}
+// User supplies an explicit event key; names are compared exactly across matches
+// recorded on this input link. The current archived match is counted only once.
+function smolEventStats(team) {
+  const totals=smolStats(team.id), key=(S.settings.smolEvent||'').trim();
+  if(!key)return totals;
+  for(const g of S.history){
+    if(g.id===S.archivedRecordId||!smolPre(g.settings||{})||(g.settings.smolEvent||'').trim()!==key)continue;
+    const matches=g.teams.filter(t=>t.name===team.name);
+    if(matches.length!==1)continue;
+    const st=smolStats(matches[0].id,g.setResults||[],!!g.smolLate);
+    for(const k of Object.keys(totals))totals[k]+=st[k];
+  }
+  return totals;
+}
+function compareSmol(a,b) {const x=smolStats(a.id),y=smolStats(b.id);return y.points-x.points||y.finishes-x.finishes||y.ones-x.ones||y.fives-x.fives||x.penalties-y.penalties;}
+function currentTurnNumber() {const n=(S.teams[S.currentTeamIdx]?.history?.length||0)+1;return turnLimit()?Math.min(turnLimit(),n):n;}
+function ruleOrder(settings=S.settings){return settings.orderRule||'rotate';}
 function enforceRegulationSettings() {
+  if(smolPre()){Object.assign(S.settings,{regMode:'match',regN:4,targetScore:50,maxMiss:3,turnLimit:8,burstLimit:0,orderRule:'low'});return;}
+  if(smolFinal()){
+    const n=S.settings.regN===2?2:1;
+    Object.assign(S.settings,{regMode:'first',regN:n,targetScore:50,maxMiss:3,turnLimit:n===2?0:12,burstLimit:2,orderRule:'manual'});
+    if(n===2)S.settings.teamCount=2;
+    return;
+  }
   if (S.settings.regMode === 'eleven') { S.settings.regN = 11; return; }
   if (S.settings.regMode !== 'prime') return;
   Object.assign(S.settings, {teamCount: 2, regN: 4, targetScore: 50, maxMiss: 3});
@@ -317,6 +434,8 @@ function enforceRegulationSettings() {
 
 function regulationLabel(settings) {
   const {regMode, regN, targetScore} = settings;
+  if(smolPre(settings))return 'S-möl 予選';
+  if(smolFinal(settings))return 'S-möl 決勝T・'+regN+'先';
   return regMode === 'eleven' ? '11先' : regMode === 'prime' ? 'プライム' : regMode === 'uniform' ? `${targetScore}点均一`
     : `${regN}セット${regMode === 'first' ? '先取' : regMode === 'total' ? '合計' : '勝負'}`;
 }
@@ -399,12 +518,12 @@ function initTeams(names, keepSetStats) {
   }));
 }
 
-function applyThrow(teamIdx, points) {
+function applyThrow(teamIdx, points, gasha=false) {
   if (stream?.active && !stream.canEdit()) return;
   const team = S.teams[teamIdx];
   if (!team || team.isEliminated) return;
 
-  if (S.phase !== 'playing' || editingCurrentOrder()) return;
+  if (S.phase !== 'playing' || editingCurrentOrder() || pendingLine() || limitReached()) return;
   if (uniformMode()) { S.previousSetUndo = null; S.uniformBeforeThrow = JSON.parse(JSON.stringify({teams:S.teams,currentTeamIdx:S.currentTeamIdx,turnCount:S.turnCount,currentSet:S.currentSet,setResults:S.setResults,sheetSet:S.sheetSet||null,editedSet:!!S.editedSet})); }
   const member = currentMember(team);
   const memberRecord = member ? {memberId:member.id,memberName:member.name} : {};
@@ -412,34 +531,14 @@ function applyThrow(teamIdx, points) {
   const timestamp = Date.now();
   const prevScore = team.score;
 
-  if (points === 0) {
-    // ミス
-    team.missStreak++;
-    team.history.push({ ...memberRecord, points: 0, prevScore, timestamp, intended: false });
-    if (team.missStreak >= S.settings.maxMiss) {
-      team.isEliminated = true;
-      // 3ミス脱落: 脆者=0点、勝者=50点で強制設定
-      team.score = 0;
-      const alive = S.teams.filter(t => !t.isEliminated);
-      if (alive.length === 1) {
-        alive[0].score = currentGoal();
-      }
-    }
-  } else {
-    team.missStreak = 0;
-    const newScore = team.score + points;
-    if (newScore > currentGoal()) {
-      // バースト → 25点に戻る
-      team.score = uniformMode() ? currentGoal() - 25 : RESET_SCORE;
-      team.history.push({ ...memberRecord, points, prevScore, burst: true, timestamp, intended: true });
-    } else {
-      team.score = newScore;
-      team.history.push({ ...memberRecord, points, prevScore, timestamp, intended: true });
-    }
+  const h={...memberRecord,points,prevScore,timestamp,intended:points!==0};
+  if(smolPre()&&gasha&&points>=3)h.gasha=true;
+  scoreRuleThrow(team,h,currentGoal());
+  if(team.isEliminated&&!smolPre()&&!smolFinal()&&!burstLimit()) {
+    const alive=S.teams.filter(t=>!t.isEliminated);
+    if(alive.length===1)alive[0].score=currentGoal();
   }
-
-  team.history[team.history.length-1].scoreAfter = team.score;
-
+  
   // 勝利チェック
   if (team.score === currentGoal()) {
     endSet(team.id);
@@ -458,6 +557,10 @@ function applyThrow(teamIdx, points) {
     return;
   }
 
+  const limited=resolveLimit();
+  if(limited.ended){endSet(limited.winnerId);return;}
+  // 同点の決勝Tは予選順位（必要なら寄せドロ）で勝者を指定。
+  if(pendingSmolTie()){saveState();render();return;}
   // 次のチームへ
   advanceTurn();
   saveState();
@@ -478,6 +581,7 @@ function advanceTurn() {
 function undoLastThrow() {
   if (stream?.active && !stream.canEdit()) return;
   if (editingCurrentOrder() || (S.phase !== 'playing' && S.phase !== 'set_finished')) return;
+  if (extendedRules() && recordSequence().length) { undoCorrectedSet(); return; }
   if (S.editedSet && recordSequence().length) { undoCorrectedSet(); return; }
   if (uniformMode() && S.phase === 'playing' && S.turnCount === 0 && S.previousSetUndo) {
     S.uniformBeforeThrow = S.previousSetUndo; S.previousSetUndo = null;
@@ -569,9 +673,10 @@ function endSet(setWinnerId) {
     score: t.score,
     eliminated: t.isEliminated,
     members: cloneRecord(t.members || []),
-    throws: JSON.parse(JSON.stringify(t.history || []))
+    throws: JSON.parse(JSON.stringify(t.history || [])),
+    ...(smolPre()?{smol:smolPoints(t,S.teams.indexOf(t),setWinnerId)}:{})
   }));
-  S.setResults.push({ setNum: S.currentSet, winnerId: setWinnerId, scores: setScores });
+  S.setResults.push({ setNum: S.currentSet, winnerId: setWinnerId, scores: setScores, ...(smolPre()?{endlineHasTwo:S.sheetSet?.endlineHasTwo}:{}) });
 
   // セット勝利カウント・合計スコアを更新
   S.teams.forEach(t => {
@@ -582,7 +687,12 @@ function endSet(setWinnerId) {
   // 試合終了判定
   const totalSets = S.setResults.length;
 
-  if (regMode === 'uniform') {
+  if(smolPre()){
+    if(totalSets>=regN){
+      const rank=[...S.teams].sort(compareSmol);
+      endGame(rank.length>1&&compareSmol(rank[0],rank[1])===0?null:rank[0].id);return;
+    }
+  } else if (regMode === 'uniform') {
     if (S.currentSet * 50 >= S.settings.targetScore) { endGame(setWinnerId); return; }
   } else if (regMode === 'prime') {
     if (primeExtended()) {
@@ -687,6 +797,7 @@ function endGame(winnerId) {
     startedAt: S.startedAt,
     finishedAt: S.finishedAt,
     settings: { ...S.settings },
+    ...(smolPre()?{smolLate:!!S.smolLate}:{}),
     setResults: JSON.parse(JSON.stringify(S.setResults || [])),
   });
   if (S.history.length > 50) S.history.pop();
@@ -724,6 +835,7 @@ function startGame() {
   S.turnCount = 0;
   S.currentSet = 1;
   S.setResults = [];
+  S.smolLate=false;
   S.uniformBeforeThrow = null; S.previousSetUndo = null;
   S.lastSetWinnerId = null;
   S.startedAt = Date.now();
@@ -754,6 +866,7 @@ function resetGame() {
   S.turnCount = 0;
   S.currentSet = 1;
   S.setResults = [];
+  S.smolLate=false;
   S.uniformBeforeThrow = null; S.previousSetUndo = null;
   S.lastSetWinnerId = null;
   S.startedAt = null;
@@ -788,6 +901,7 @@ function rematch() {
   S.turnCount = 0;
   S.currentSet = 1;
   S.setResults = [];
+  S.smolLate=false;
   S.uniformBeforeThrow = null; S.previousSetUndo = null;
   S.lastSetWinnerId = null;
   S.startedAt = Date.now();
@@ -856,9 +970,12 @@ function getPublicState() {
       colorIdx: t.colorIdx !== undefined ? t.colorIdx : t.id,
       setWins: t.setWins || 0,
       setTotalScore: t.setTotalScore || 0,
+      ...(smolPre()?{tournamentPoints:smolStats(t.id).points,...((S.settings.smolEvent||'').trim()?{eventPoints:smolEventStats(t).points}:{})}:{}),
+      ...(burstLimit()?{burstCount:t.history.filter(h=>h.burst).length}:{}),
     })),
     currentTeamIdx: S.currentTeamIdx,
     turnCount: S.turnCount,
+    ...(extendedRules()?{turnNumber:currentTurnNumber(),turnLimit:turnLimit(),burstLimit:burstLimit(),ruleProfile:S.settings.ruleProfile||'normal'}:{}),
     winnerId: S.winnerId,
     maxMiss: S.settings.maxMiss,
     targetScore: currentGoal(),
@@ -997,7 +1114,7 @@ function buildSetup() {
         </div>
         <div class="form-group">
           <label>チーム数</label>
-          <select id="team-count-select" onchange="updateTeamCount(this.value)" ${rm === 'prime' ? 'disabled' : ''}>
+          <select id="team-count-select" onchange="updateTeamCount(this.value)" ${rm === 'prime' || (smolFinal()&&rn===2) ? 'disabled' : ''}>
             ${[2,3,4,5,6].map(n=>`<option value="${n}" ${tc===n?'selected':''}>${n}チーム</option>`).join('')}
           </select>
         </div>
@@ -1007,13 +1124,20 @@ function buildSetup() {
         </div>
 
         <div class="form-group">
+          <label for="rule-profile">ルールプリセット</label>
+          <select id="rule-profile" onchange="switchRuleProfile(this.value)">
+            ${[['normal','通常・カスタム'],['smol-pre','S-möl 予選'],['smol-final','S-möl 決勝T']].map(([v,l])=>`<option value="${v}" ${(S.settings.ruleProfile||'normal')===v?'selected':''}>${l}</option>`).join('')}
+          </select>
+        </div>
+        ${smolPre()?`<div class="form-group"><label for="smol-event">大会名（予選の通算集計用・任意）</label><input id="smol-event" maxlength="100" value="${escHtml(S.settings.smolEvent||'')}" placeholder="例：S-möl 第31回"><p class="member-note">同じ入力リンクで大会名・選手名が一致する予選履歴を集計します。</p></div>`:''}
+        <div class="form-group">
           <label for="reg-mode">レギュレーション</label>
           <div class="reg-fields">
-            <select id="reg-mode" onchange="switchRegMode(this.value)" aria-label="試合形式">
+            <select id="reg-mode" onchange="switchRegMode(this.value)" aria-label="試合形式" ${smolPre()||smolFinal()?'disabled':''}>
               ${[['match','セット勝負'],['first','セット先取'],['total','セット合計'],['uniform','点数均一'],['prime','プライム'],['eleven','11先']].map(([mode,label])=>`<option value="${mode}" ${rm === mode ? 'selected' : ''}>${label}</option>`).join('')}
             </select>
             <div class="reg-value-field">
-              <input type="number" id="reg-value" aria-label="${rm === 'uniform' ? '均一の目標点' : 'セット数'}" value="${rm === 'uniform' ? S.settings.targetScore : rn}" min="${rm === 'uniform' ? 50 : 1}" step="${rm === 'uniform' ? 50 : 1}" onblur="normalizeRegInput(this)" ${rm === 'prime' || rm === 'eleven' ? 'disabled' : ''}/>
+              ${smolFinal()?`<select id="smol-first" aria-label="セット先取数" onchange="setSmolFirst(this.value)"><option value="1" ${rn===1?'selected':''}>1</option><option value="2" ${rn===2?'selected':''}>2</option></select>`:`<input type="number" id="reg-value" aria-label="${rm === 'uniform' ? '均一の目標点' : 'セット数'}" value="${rm === 'uniform' ? S.settings.targetScore : rn}" min="${rm === 'uniform' ? 50 : 1}" step="${rm === 'uniform' ? 50 : 1}" onblur="normalizeRegInput(this)" ${rm === 'prime' || rm === 'eleven' || smolPre() ? 'disabled' : ''} /> `}
               <span class="reg-unit">${rm === 'uniform' ? '点' : 'セット'}</span>
             </div>
           </div>
@@ -1022,13 +1146,21 @@ function buildSetup() {
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;" class="form-group">
           <div>
             <label>${rm==='uniform' ? '最初の区間の目標' : '目標スコア（1セット）'}</label>
-            <input type="number" id="target-score" value="${rm==='uniform' ? 50 : S.settings.targetScore}" min="10" max="100" ${rm==='uniform' || rm==='prime' ? 'disabled' : ''}/>
+            <input type="number" id="target-score" value="${rm==='uniform' ? 50 : S.settings.targetScore}" min="10" max="100" ${rm==='uniform' || rm==='prime' || smolPre() || smolFinal() ? 'disabled' : ''}/>
           </div>
           <div>
             <label>最大ミス数</label>
-            <input type="number" id="max-miss" value="${S.settings.maxMiss}" min="1" max="5" ${rm === 'prime' ? 'disabled' : ''}/>
+            <input type="number" id="max-miss" value="${S.settings.maxMiss}" min="1" max="5" ${rm === 'prime' || smolPre() || smolFinal() ? 'disabled' : ''}/>
           </div>
         </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;" class="form-group">
+          <div><label for="turn-limit">最大ターン数（0＝なし）</label><input id="turn-limit" type="number" min="0" max="999" value="${turnLimit()}" ${smolPre()||smolFinal()?'disabled':''}/></div>
+          <div><label for="burst-limit">バースト失格（0＝なし）</label><input id="burst-limit" type="number" min="0" max="99" value="${burstLimit()}" ${smolPre()||smolFinal()?'disabled':''}/></div>
+        </div>
+        <div class="form-group"><label for="order-rule">次セット投擲順</label><select id="order-rule" onchange="captureSetupInputs()" ${smolPre()||smolFinal()?'disabled':''}>
+          ${[['rotate','通常（循環順）'],['low','前セットの低得点順'],['manual','手動で選択']].map(([v,l])=>`<option value="${v}" ${ruleOrder()===v?'selected':''}>${l}</option>`).join('')}
+        </select></div>
+        ${smolFinal()?'<p class="member-note">1先：12ターン・勝ち抜け／順位決定戦。2先：決勝戦・ターン制限なし。同点時は予選順位等で勝者を選択。</p>':''}
       </div>
     </div>
     <div class="start-actions">
@@ -1038,6 +1170,23 @@ function buildSetup() {
   `;
 }
 
+function smolResultCard(sr) {
+  if(!sr||!smolPre())return '';
+  return `<div class="card"><div class="card-header"><span class="card-title">大会ポイント · セット ${sr.setNum}</span></div><div class="card-body">
+    ${sr.scores.map(sc=>`<div style="padding:8px 0;border-bottom:1px solid var(--c-border)"><div style="display:flex;justify-content:space-between;font-weight:700"><span>${escHtml(sc.teamName)}</span><span>${sc.smol?.total??0}pt</span></div><div class="member-note">${(sc.smol?.items||[]).map(i=>escHtml(i.label)+' '+(i.points>0?'+':'')+i.points).join(' ／ ')||'加減点なし'}</div><div class="member-note">試合累計 ${smolStats(sc.teamId).points}pt${(S.settings.smolEvent||'').trim()?' ／ 大会通算 '+smolEventStats(S.teams.find(t=>t.id===sc.teamId)).points+'pt':''}</div></div>`).join('')}
+  </div></div>`;
+}
+function smolRankCard() {
+  if(!smolPre())return '';
+  return `<div class="card"><div class="card-header"><span class="card-title">大会ポイント集計（この試合）</span></div><div class="card-body">
+  ${[...S.teams].sort(compareSmol).map(t=>{const st=smolStats(t.id);return `<div style="padding:8px 0;border-bottom:1px solid var(--c-border)"><strong>${escHtml(t.name)}　${st.points}pt</strong>${(S.settings.smolEvent||'').trim()?`<div class="member-note">大会通算（記録済み試合） ${smolEventStats(t).points}pt</div>`: ''}<div class="member-note">50点上がり ${st.finishes}回 ／ 1番上がり ${st.ones}回 ／ 5ターン上がり ${st.fives}回 ／ 減点 ${st.penalties}pt</div></div>`}).join('')}
+  </div></div>`;
+}
+function buildRuleDecision(){
+  if(pendingLine())return `<div class="card"><div class="card-body"><strong>エンドライン判定（2ターン終了）</strong><p>エンドライン上に2本以上ありますか？</p><div style="display:flex;gap:8px"><button class="btn btn-primary" onclick="setEndline(true)">はい</button><button class="btn btn-gray" onclick="setEndline(false)">いいえ（2・3番手 −1pt）</button></div></div></div>`;
+  if(pendingSmolTie())return `<div class="card"><div class="card-body"><strong>ターン制限・同点</strong><p>予選順位・予選ポイント・寄せドロで勝者を決定してください。</p>${cappedLeaders().map(t=>`<button class="btn btn-gray btn-block" onclick="chooseSmolTie(${t.id})">${escHtml(t.name)} を勝者にする</button>`).join('')}</div></div>`;
+  return '';
+}
 function buildSetProgress() {
   const { regMode, regN } = S.settings;
   if (S.teams.length === 0) return '';
@@ -1045,7 +1194,7 @@ function buildSetProgress() {
   const rows = S.teams.map((t, i) => {
     const color = COLORS[(t.colorIdx !== undefined ? t.colorIdx : i) % COLORS.length];
     const wins = t.setWins || 0;
-    const label = regMode === 'uniform' ? `${t.score} / ${S.settings.targetScore}点` : regMode === 'total'
+    const label = smolPre()?smolStats(t.id).points+'pt':regMode === 'uniform' ? `${t.score} / ${S.settings.targetScore}点` : regMode === 'total'
       ? totalScoreLabel(t)
       : `${wins}勝`;
     return `<div style="display:flex;align-items:center;gap:6px;">
@@ -1083,7 +1232,17 @@ function getOrderDraft() {
       .sort((a, b) => (a.colorIdx ?? a.id) - (b.colorIdx ?? b.id)).map(t => t.id);
     const base = initialOrder.map(id => S.teams.findIndex(t => t.id === id));
     _orderDraft = Array.from({length: n}, (_, i) => base[(i + shift) % n]);
-    if(decidingSetByTotal()) {
+    if(ruleOrder()==='low')_orderDraft=S.teams.map((_,i)=>i).sort((a,b)=>S.teams[a].score-S.teams[b].score||a-b);
+    else if(ruleOrder()==='manual'){
+      _orderDraft=S.teams.map((_,i)=>i);
+      if(smolFinal()&&S.settings.regN===2){
+        if(completedSets===1)_orderDraft.reverse();
+        else if(completedSets===2){
+          const winTurn=id=>{const r=S.setResults.find(sr=>sr.winnerId===id),sc=r?.scores.find(x=>x.teamId===id);return sc?.throws?.at(-1)?.prevScore+sc?.throws?.at(-1)?.points===50&&!sc?.throws?.at(-1)?.burst?sc.throws.length:Infinity;};
+          _orderDraft.sort((a,b)=>winTurn(S.teams[a].id)-winTurn(S.teams[b].id)||a-b);
+        }
+      }
+    } else if(decidingSetByTotal()) {
       const rotation=[..._orderDraft];
       _orderDraft.sort((a,b)=>(S.teams[b].setTotalScore||0)-(S.teams[a].setTotalScore||0)||rotation.indexOf(a)-rotation.indexOf(b));
     }
@@ -1144,6 +1303,8 @@ function buildSetFinished() {
   return `
     ${buildSetProgress()}
     ${buildThrowTimer()}
+    ${smolResultCard(S.setResults.at(-1))}
+    ${smolLateControl()}
     ${sheetActionButton()}
     <div class="card">
       <div class="card-header">
@@ -1164,7 +1325,7 @@ function buildSetFinished() {
         <span class="card-title">🔀 セット${nextSetNum}の投擲順</span>
       </div>
       <div class="card-body">
-        ${decidingSetByTotal()?'<p class="member-note">全チームがリーチのため合計点順を初期値にしています。同点は通常の循環順です。上下ボタンで変更できます。</p>':''}
+        ${smolFinal()?'<p class="member-note">予選上位者が選択。決勝2セット目は逆順、3セット目は上がりターン数が少ない方が先攻。同数・失格時は予選順位等を確認してください。</p>':ruleOrder()==='low'?'<p class="member-note">前セットの低得点順。同点は前セットと同じ順番です。</p>':decidingSetByTotal()?'<p class="member-note">全チームがリーチのため合計点順を初期値にしています。同点は通常の循環順です。上下ボタンで変更できます。</p>':''}
         <div class="next-order-list">${orderRows}</div>
       </div>
       ${S.teams.some(t=>(t.nextMembers||t.members||[]).length)?`<div class="card-body"><label>チーム内の参加者・投擲順</label>${S.teams.map((t,i)=>(t.nextMembers||t.members||[]).length?buildMemberEditor(i,true):'').join('')}</div>`:''}
@@ -1200,7 +1361,8 @@ function buildPlaying() {
            style="background:${tLightColor};border-color:${isActive?tColor:'transparent'};">
         <div style="display:flex;align-items:center;justify-content:space-between;">
           <div class="team-name" style="color:${tColor};">${escHtml(t.name)}</div>
-          ${hasSets ? `<div style="display:flex;align-items:center;gap:4px;">
+          ${smolPre()?`<span class="member-note" style="white-space:nowrap">試合 ${smolStats(t.id).points}pt</span>`:''}
+          ${hasSets&&!smolPre() ? `<div style="display:flex;align-items:center;gap:4px;">
             <span style="display:flex;align-items:center;">${setWinText}</span>
             
           </div>` : ''}
@@ -1210,7 +1372,7 @@ function buildPlaying() {
           <div style="height:100%;background:${tColor};border-radius:2px;width:${pct}%;transition:width 0.3s;"></div>
         </div>
         <div class="miss-dots">${missDots}</div>
-        <div class="score-sub">${t.history.length}投 / ${t.missStreak}ミス</div>
+        <div class="score-sub">${smolPre()&&(S.settings.smolEvent||'').trim()?`大会 ${smolEventStats(t).points}pt<br>`: ''}${t.history.length}投 / ${t.missStreak}ミス${burstLimit()?` / 超過${t.history.filter(h=>h.burst).length}/${burstLimit()}`: ''}</div>
       </div>`;
   });
   scoreCards += '</div>';
@@ -1219,7 +1381,7 @@ function buildPlaying() {
   function makeThrowChip(h, color, teamIdx, throwIdx) {
     const intendedBtn = `<span onclick="toggleIntended(${teamIdx},${throwIdx})" style="cursor:pointer;font-size:9px;margin-left:1px;opacity:0.7;">${h.intended !== false ? '✅' : '❌'}</span>`;
     if (h.points === 0) return `<span style="display:inline-flex;align-items:center;padding:2px 7px;border-radius:20px;font-size:11px;font-weight:800;background:#FEE2E2;color:#DC2626;">ミス${intendedBtn}</span>`;
-    if (h.burst) return `<span style="display:inline-flex;align-items:center;padding:2px 7px;border-radius:20px;font-size:11px;font-weight:800;background:#FEF3C7;color:#B45309;">${h.points}→25${intendedBtn}</span>`;
+    if (h.burst) return `<span style="display:inline-flex;align-items:center;padding:2px 7px;border-radius:20px;font-size:11px;font-weight:800;background:#FEF3C7;color:#B45309;">${h.points}→${h.scoreAfter??25}${intendedBtn}</span>`;
     return `<span style="display:inline-flex;align-items:center;padding:2px 7px;border-radius:20px;font-size:11px;font-weight:800;background:${color}18;color:${color};border:1.5px solid ${color}44;">${h.points}${intendedBtn}</span>`;
   }
 
@@ -1287,31 +1449,33 @@ function buildPlaying() {
   // ピングリッド
   const pins = [1,2,3,4,5,6,7,8,9,10,11,12];
   const pinBtns = pins.map(n =>
-    `<button class="pin-btn" onclick="onThrow(${n})">${n}</button>`
+    `<button class="pin-btn" ${pendingLine()||limitReached()?'disabled':''} onclick="onThrow(${n})">${n}</button>`
   ).join('');
 
   return `
     ${buildSetProgress()}
     ${scoreCards}
+    ${buildRuleDecision()}
     ${sheetActionButton('スコアシートを見る')}
     <button class="btn btn-gray btn-block" style="margin-bottom:8px;" onclick="openCurrentOrder()">${S.teams.some(t=>t.history.length)?'このセットをやり直す':'投擲順を変更'}</button>
 
     <div class="card">
       <div class="card-header turn-header">
         <span class="card-title turn-heading"><span class="turn-team" title="${escHtml(cur.name)}">🎯 ${escHtml(cur.name)} の番</span>${currentMember(cur)?`<span class="turn-member" title="投擲者：${escHtml(currentMember(cur).name)}">${escHtml(currentMember(cur).name)}</span>`:''}</span>
-        <span class="turn-number">ターン ${Math.floor(S.turnCount / Math.max(1, S.teams.filter(t=>!t.isEliminated).length)) + 1}</span>
+        <span class="turn-number">ターン ${currentTurnNumber()}${turnLimit()?'/'+turnLimit():''}</span>
       </div>
       <div class="card-body">
         ${buildThrowTimer()}
         <div class="pin-grid">
           ${pinBtns}
-          <button class="pin-btn miss" onclick="onThrow(0)" style="grid-column:span 2;aspect-ratio:unset;padding:8px 4px;font-size:14px;">ミス 0点</button>
+          <button class="pin-btn miss" ${pendingLine()||limitReached()?'disabled':''} onclick="onThrow(0)" style="grid-column:span 2;aspect-ratio:unset;padding:8px 4px;font-size:14px;">ミス 0点</button>
           <button class="pin-btn" onclick="onUndo()" style="background:#f3f4f6;color:#374151;font-size:13px;grid-column:span 2;aspect-ratio:unset;padding:8px 4px;">↩ 取り消し</button>
         </div>
         ${throwTableHtml}
       </div>
     </div>
 
+    ${smolLateControl()}
     <div style="display:flex;gap:8px;margin-bottom:12px;">
       <button class="btn btn-gray btn-sm" onclick="confirmReset()">🔄 試合リセット</button>
       <button class="btn btn-red btn-sm" onclick="confirmEndGame()">🏁 試合終了</button>
@@ -1323,6 +1487,7 @@ function buildPlaying() {
 function buildFinished() {
   const winner = S.teams.find(t => t.id === S.winnerId);
   const sorted = [...S.teams].sort((a,b) => {
+    if(smolPre())return compareSmol(a,b);
     if (a.isEliminated !== b.isEliminated) return a.isEliminated ? 1 : -1;
     return b.score - a.score;
   });
@@ -1336,7 +1501,7 @@ function buildFinished() {
       <td>${isWinner?'🏆':i===1?'🥈':i===2?'🥉':i+1}</td>
       <td style="text-align:left;font-weight:600;">${escHtml(t.name)}</td>
       <td>${totalThrows}投</td>
-      <td style="font-weight:800;font-size:16px;">${t.score}</td>
+      <td style="font-weight:800;font-size:16px;">${smolPre()?smolStats(t.id).points+'pt':t.score}</td>
       <td style="font-size:13px;color:#6b7280;">${accuracy === '-' ? '-' : accuracy + '%'}</td>
     </tr>`;
   }).join('');
@@ -1374,7 +1539,7 @@ function buildFinished() {
         const intendedMark = h.intended !== false ? '✅' : '❌';
         let chip;
         if (h.points === 0) chip = `<span style="display:inline-flex;align-items:center;gap:1px;padding:2px 6px;border-radius:16px;font-size:10px;font-weight:800;background:#FEE2E2;color:#DC2626;">ミス ${intendedMark}</span>`;
-        else if (h.burst) chip = `<span style="display:inline-flex;align-items:center;gap:1px;padding:2px 6px;border-radius:16px;font-size:10px;font-weight:800;background:#FEF3C7;color:#B45309;">${h.points}→25 ${intendedMark}</span>`;
+        else if (h.burst) chip = `<span style="display:inline-flex;align-items:center;gap:1px;padding:2px 6px;border-radius:16px;font-size:10px;font-weight:800;background:#FEF3C7;color:#B45309;">${h.points}→${h.scoreAfter??25} ${intendedMark}</span>`;
         else chip = `<span style="display:inline-flex;align-items:center;gap:1px;padding:2px 6px;border-radius:16px;font-size:10px;font-weight:800;background:${color}18;color:${color};border:1px solid ${color}44;">${h.points} ${intendedMark}</span>`;
         return chip;
       }).join(' ');
@@ -1446,19 +1611,22 @@ function buildFinished() {
     <div class="result-banner">
       <div class="trophy">🏆</div>
       <div style="font-size:13px;opacity:0.8;margin-bottom:4px;">勝者</div>
-      <div class="winner-name">${winner ? escHtml(winner.name) : '引き分け'}</div>
-      ${winner ? `<div class="winner-score">${winner.score}点</div>` : ''}
+      <div class="winner-name">${winner ? escHtml(winner.name) : smolPre()?'同順位（寄せドロで決定）':'引き分け'}</div>
+      ${winner ? `<div class="winner-score">${smolPre()?smolStats(winner.id).points+'pt':winner.score+'点'}</div>` : ''}
       ${dur ? `<div style="font-size:12px;opacity:0.7;margin-top:6px;">⏱ ${dur}</div>` : ''}
     </div>
     <div class="card">
       <div class="card-header"><span class="card-title">最終スコア</span></div>
       <div class="card-body" style="padding:0;">
         <table class="hist-table">
-          <thead><tr><th>順位</th><th>チーム</th><th>投擲数</th><th>得点</th><th>狙い通り</th></tr></thead>
+          <thead><tr><th>順位</th><th>チーム</th><th>投擲数</th><th>${smolPre()?'大会pt':'得点'}</th><th>狙い通り</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>
     </div>
+    ${smolRankCard()}
+    ${smolLateControl()}
+    ${smolResultCard(S.setResults.at(-1))}
     ${sheetActionButton()}
     <button class="btn btn-primary btn-block" onclick="saveScoresheet()">全セットを画像で保存</button>
     <p id="sheet-save-status" role="status" class="member-note"></p>
@@ -1672,7 +1840,7 @@ function buildSheetTable(g,sr,editable=false) {
     }).join('');
     return cells+`<td class="sheet-total">${h?scoreAfter(h,goal,g.settings.regMode==='uniform'):''}</td>`;
   }).join('')}</tr>`).join('');
-  const foot=sr.scores.map((sc,i)=>`<td colspan="${columns[i].length+1}" style="font-weight:700;">${sc.eliminated?'脱落・':''}${sc.score}点${sr.winnerId===sc.teamId?' ★':''}</td>`).join('');
+  const foot=sr.scores.map((sc,i)=>`<td colspan="${columns[i].length+1}" style="font-weight:700;">${sc.eliminated?'脱落・':''}${sc.score}点${sc.smol?` ／ ${sc.smol.total}pt`:''}${sr.winnerId===sc.teamId?' ★':''}</td>`).join('');
   return `<div class="sheet-scroll"><table class="sheet-table"><thead><tr><th>投</th>${headers}</tr><tr><th></th>${names}</tr></thead><tbody>${rows||`<tr><td colspan="${1+columns.reduce((n,ms)=>n+ms.length+1,0)}">投擲なし</td></tr>`}<tr><th>結果</th>${foot}</tr></tbody></table></div>`;
 }
 function openScoresheet(historyIdx=-1) {
@@ -1707,6 +1875,8 @@ function openScoreEdit(setNum,teamId,hi) {
   document.getElementById('score-edit-title').textContent=`${t.name}・${hi+1}投目`;
   document.getElementById('score-edit-member').textContent=`投擲者：${h.memberName || '未登録'}`;
   document.getElementById('score-edit-value').value=String(h.points);
+  const gasRow=document.getElementById('score-edit-gasha-row');if(gasRow)gasRow.hidden=!smolPre();
+  const gas=document.getElementById('score-edit-gasha');if(gas)gas.value=h.gasha?'gasha':'single';
   document.getElementById('modal-score-edit').classList.add('open');
 }
 // 全投擲を手番順に再生する。勝利・脱落後に矛盾する投擲は確定前に検出する。
@@ -1721,26 +1891,28 @@ function replayCurrentSet(events) {
     if (t.id!==event.teamId || t.isEliminated) { reason='脱落による投擲順の変更'; break; }
     const h={...cloneRecord(event.h),prevScore:t.score,seq:consumed};
     delete h.burst;
-    if (h.points===0) {
-      t.missStreak++;
-      if (t.missStreak>=S.settings.maxMiss) { t.isEliminated=true; t.score=0; }
-    } else {
-      t.missStreak=0;
-      if (t.score+h.points>goal) {t.score=uniformMode()?goal-25:RESET_SCORE;h.burst=true;} else t.score+=h.points;
-    }
+    scoreRuleThrow(t,h,goal);
     const originalHistory=S.teams.find(team=>team.id===event.teamId)?.history||[];
     let originalMisses=0;
     for(let i=event.hi;i>=0&&originalHistory[i]?.points===0;i--)originalMisses++;
-    const newElimination=t.isEliminated&&originalMisses<S.settings.maxMiss;
-    h.scoreAfter=t.score; t.history.push(h); consumed++;
+    const originalElimination=originalHistory[event.hi]?.scoreAfter===0&&(originalMisses>=S.settings.maxMiss||originalHistory[event.hi]?.burst);
+    const newElimination=t.isEliminated&&!originalElimination;
+    consumed++;
     const alive=teams.filter(t=>!t.isEliminated);
     if(t.score===goal) {winnerId=t.id;ended=true;}
-    else if(alive.length===1) {alive[0].score=goal;winnerId=alive[0].id;ended=true;}
+    else if(alive.length===1) {if(!smolPre()&&!smolFinal()&&!burstLimit())alive[0].score=goal;winnerId=alive[0].id;ended=true;}
     else if(alive.length===0) {ended=true;winnerId=null;}
+    if(!ended) {
+      const capped=resolveLimit(teams);
+      if(capped.ended){winnerId=capped.winnerId;ended=true;}
+      else if(pendingSmolTie(teams)){if(consumed<events.length)reason='ターン制限';break;}
+    }
     if(!ended) { do {idx=(idx+1)%teams.length;} while(teams[idx].isEliminated); }
+    if(lineRequired(teams)&&typeof meta.endlineHasTwo!=='boolean'&&consumed<events.length){reason='エンドライン判定';break;}
     if(newElimination&&!ended&&consumed<events.length) {reason='新たな脱落';break;}
   }
-  return {teams,currentTeamIdx:idx,winnerId,ended,consumed,removed:events.length-consumed,reason,meta};
+  const updatedMeta={...meta};if(!lineRequired(teams))delete updatedMeta.endlineHasTwo;
+  return {teams,currentTeamIdx:idx,winnerId,ended,consumed,removed:events.length-consumed,reason,meta:updatedMeta};
 }
 function applyReplayedSet(result) {
   // 終了済みの当該セットを一度外し、既存の勝敗判定で作り直す。
@@ -1770,11 +1942,13 @@ function applyReplayedSet(result) {
   else if(wasForcedEnd) endGame(null);
   else {saveState();render();}
 }
-function proposeScoreEdit(teamId,hi,points) {
+function proposeScoreEdit(teamId,hi,points,gasha) {
   if(!mayEditSet(S.currentSet)||!Number.isInteger(points)||points<0||points>12) return null;
   const events=recordSequence().map(e=>({...e,h:{...e.h}}));
   const event=events.find(e=>e.teamId===teamId&&e.hi===hi);if(!event)return null;
+  if(points!==event.h.points&&gasha===undefined)delete event.h.gasha;
   event.h.points=points;
+  if(gasha!==undefined)event.h.gasha=!!gasha&&points>=3;
   // 狙い通りの入力は今回追加しない。既存の値は得点修正とは独立して保持。
   return replayCurrentSet(events);
 }
@@ -1782,7 +1956,7 @@ function saveScoreEdit() {
   if (stream?.active && !stream.canEdit()) return;
   if(!_scoreEdit||!mayEditSet(_scoreEdit.setNum))return;
   const {teamId,hi}=_scoreEdit;
-  const result=proposeScoreEdit(teamId,hi,Number(document.getElementById('score-edit-value').value));
+  const result=proposeScoreEdit(teamId,hi,Number(document.getElementById('score-edit-value').value),smolPre()?document.getElementById('score-edit-gasha')?.value==='gasha':undefined);
   if(!result)return;
   closeModal('modal-score-edit'); _scoreEdit=null;
   if(result.removed) {
@@ -1926,7 +2100,7 @@ function clearThrowTimer() {
 function throwTimerButtonLabel() { return throwTimer.startedAt!==null?'停止':throwTimer.paused?'再開':'開始'; }
 function buildThrowTimer() {
   return `<div class="throw-timer" aria-label="投擲タイマー">
-    <div class="throw-timer-readout"><span class="throw-timer-label">⏱ 投擲時間</span><output id="throw-timer-value" class="throw-timer-value" aria-label="経過時間">${throwTimerText()}</output></div>
+    <div class="throw-timer-readout"><span class="throw-timer-label">⏱ 投擲時間${smolPre()||smolFinal()?'（40秒）':''}</span><output id="throw-timer-value" class="throw-timer-value" aria-label="経過時間">${throwTimerText()}</output></div>
     <button type="button" id="throw-timer-toggle" class="btn ${throwTimer.startedAt===null?'btn-blue':'btn-orange'}" onclick="toggleThrowTimer()">${throwTimerButtonLabel()}</button>
     <button type="button" class="btn btn-gray throw-timer-reset" onclick="resetThrowTimer()">リセット</button>
   </div>`;
@@ -1992,7 +2166,7 @@ function buildScoreboardTab() {
       </div>
       ${rows || '<div style="padding:20px;text-align:center;color:#6b7280;">チームなし</div>'}
     </div>
-    ${S.phase === 'playing' ? `<div style="text-align:center;font-size:13px;color:#6b7280;margin-bottom:8px;">ターン ${Math.floor(S.turnCount / Math.max(1, S.teams.filter(t=>!t.isEliminated).length)) + 1} / 現在: ${escHtml(S.teams[S.currentTeamIdx]?.name||'')}</div>` : ''}
+    ${S.phase === 'playing' ? `<div style="text-align:center;font-size:13px;color:#6b7280;margin-bottom:8px;">ターン ${currentTurnNumber()} / 現在: ${escHtml(S.teams[S.currentTeamIdx]?.name||'')}</div>` : ''}
   `;
 }
 
@@ -2054,7 +2228,7 @@ function buildHistoryTab() {
         const score = sc ? sc.score : '-';
         const isSetWinner = sr.winnerId === t.id;
         return `<td style="text-align:center;font-size:12px;font-weight:${isSetWinner?'800':'500'};color:${isSetWinner?color:'#374151'};">
-          ${isSetWinner ? '★' : ''}${score}${gs.regMode === 'uniform' && sc ? `<br><small>区間 ${score - (si ? (setResults[si-1].scores.find(p=>p.teamId===t.id)?.score || 0) : 0) >= 0 ? '+' : ''}${score - (si ? (setResults[si-1].scores.find(p=>p.teamId===t.id)?.score || 0) : 0)}</small>` : ''}
+          ${isSetWinner ? '★' : ''}${score}${sc?.smol?`<br><small>${sc.smol.total}pt</small>`:''}${gs.regMode === 'uniform' && sc ? `<br><small>区間 ${score - (si ? (setResults[si-1].scores.find(p=>p.teamId===t.id)?.score || 0) : 0) >= 0 ? '+' : ''}${score - (si ? (setResults[si-1].scores.find(p=>p.teamId===t.id)?.score || 0) : 0)}</small>` : ''}
         </td>`;
       }).join('');
 
@@ -2066,7 +2240,7 @@ function buildHistoryTab() {
             ${isW ? '<span style="font-size:10px;background:#FFF0E8;color:#FF5500;padding:1px 6px;border-radius:10px;font-weight:800;">勝者</span>' : ''}
           </span>
         </td>
-        <td style="text-align:center;padding:8px 6px;font-size:14px;font-weight:800;color:${color};">${wins}勝</td>
+        <td style="text-align:center;padding:8px 6px;font-size:14px;font-weight:800;color:${color};">${smolPre(gs)?smolStats(t.id,setResults,g.smolLate).points+'pt':wins+'勝'}</td>
         ${setScoreCells}
       </tr>`;
     }).join('');
@@ -2152,7 +2326,7 @@ function buildHistoryTab() {
           <table style="width:100%;border-collapse:collapse;">
             <thead><tr style="background:#f8fafc;">
               <th style="text-align:left;padding:5px 10px;font-size:11px;color:#6b7280;">チーム</th>
-              <th style="text-align:center;padding:5px 6px;font-size:11px;color:#6b7280;">勝利</th>
+              <th style="text-align:center;padding:5px 6px;font-size:11px;color:#6b7280;">${smolPre(gs)?'ポイント':'勝利'}</th>
               ${setHeaders}
             </tr></thead>
             <tbody>${summaryRows}</tbody>
@@ -2220,6 +2394,11 @@ function captureSetupInputs() {
   const misses = document.getElementById('max-miss');
   if (target && !uniformMode()) S.settings.targetScore = Math.max(10, parseInt(target.value) || 50);
   if (misses) S.settings.maxMiss = Math.max(1, parseInt(misses.value) || 3);
+  const event=document.getElementById('smol-event');if(event)S.settings.smolEvent=event.value;
+  const turn=document.getElementById('turn-limit'),burst=document.getElementById('burst-limit'),order=document.getElementById('order-rule');
+  if(turn&&!turn.disabled)S.settings.turnLimit=Math.max(0,Math.min(999,Math.floor(Number(turn.value)||0)));
+  if(burst&&!burst.disabled)S.settings.burstLimit=Math.max(0,Math.min(99,Math.floor(Number(burst.value)||0)));
+  if(order&&!order.disabled)S.settings.orderRule=order.value;
   enforceRegulationSettings();
   saveState();
   broadcastState();
@@ -2280,6 +2459,7 @@ function normalizedRegValue(value, mode) {
 function normalizeRegInput(input) {
   captureSetupInputs();
   input.value = uniformMode() ? S.settings.targetScore : S.settings.regN;
+  if(smolFinal())render();
 
 }
 
@@ -2292,6 +2472,22 @@ function onStartGame() {
   startGame();
 }
 
+function setSmolFirst(value) {
+  if(stream?.active&&!stream.canEdit()||S.phase!=='setup'||!smolFinal())return;
+  captureSetupInputs(); S.settings.regN=Number(value)===2?2:1;enforceRegulationSettings();ensureSetupTeams();saveState();render();
+}
+function switchRuleProfile(profile) {
+  if(stream?.active&&!stream.canEdit()||S.phase!=='setup')return;
+  captureSetupInputs();
+  if(profile==='normal'){
+    Object.assign(S.settings,{ruleProfile:'normal',regMode:'match',regN:2,turnLimit:0,burstLimit:0,orderRule:'rotate'});
+  }else{
+    S.settings.ruleProfile=profile;S.settings.regN=profile==='smol-pre'?4:1;
+    if(profile==='smol-pre')S.settings.teamCount=3;
+    enforceRegulationSettings();
+  }
+  ensureSetupTeams();saveState();render();
+}
 function switchRegMode(mode) {
   if (stream?.active && !stream.canEdit()) return;
   captureSetupInputs();
@@ -2326,8 +2522,17 @@ function setRegulation(mode, n) {
   saveState(); render();
 }
 
+let _gashaDraft=null;
 function onThrow(points) {
+  if(smolPre()&&points>=3&&S.teams[S.currentTeamIdx]?.score+points===50&&!pendingLine()&&!limitReached()){
+    _gashaDraft={teamId:S.teams[S.currentTeamIdx].id,score:S.teams[S.currentTeamIdx].score,points,setNum:S.currentSet};
+    document.getElementById('modal-gasha').classList.add('open');return;
+  }
   applyThrow(S.currentTeamIdx, points);
+}
+function confirmGasha(gasha) {
+  const d=_gashaDraft,t=S.teams[S.currentTeamIdx];_gashaDraft=null;closeModal('modal-gasha');
+  if(d&&t?.id===d.teamId&&t.score===d.score&&S.currentSet===d.setNum)applyThrow(S.currentTeamIdx,d.points,gasha);
 }
 
 function onUndo() {
@@ -2495,13 +2700,16 @@ function updateStreamControls() {
     if(pending||stream.storageFailed)button('確認',openOperationsMenu);
   }
   const readonly=!stream.canEdit()||_streamTransition;
-  document.querySelectorAll('#app input,#app select').forEach(el=>el.disabled=readonly);
+  document.querySelectorAll('#app input,#app select').forEach(el=>{
+    if(readonly&&!el.disabled){el.disabled=true;el.dataset.streamDisabled='1';}
+    else if(!readonly&&el.dataset.streamDisabled){el.disabled=false;delete el.dataset.streamDisabled;}
+  });
   document.querySelectorAll('#app button').forEach(el=>{
     if(box.contains(el)||el.hasAttribute('data-stream-control'))return;
     const action=el.getAttribute('onclick')||'';
     const view=/^(switchTab|openScoresheet|closeScoresheet|openSheet|closeModal|saveScoresheet|showScoresheet|navigateSheet|changeSheet|copyOverlayUrl|toggleThrowTimer|resetThrowTimer)/.test(action);
-    if(readonly&&!view){el.disabled=true;el.dataset.streamDisabled='1';}
-    else if(el.dataset.streamDisabled){el.disabled=false;delete el.dataset.streamDisabled;}
+    if(readonly&&!view&&!el.disabled){el.disabled=true;el.dataset.streamDisabled='1';}
+    else if(!readonly&&el.dataset.streamDisabled){el.disabled=false;delete el.dataset.streamDisabled;}
   });
 }
 

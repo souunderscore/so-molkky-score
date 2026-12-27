@@ -703,3 +703,91 @@ test('score image pagination covers every throw once at 20-row boundaries with c
     for(const p of pages){assert.ok(p.end-p.start<=20);assert.equal(p.pageCount,pages.length);assert.ok(plan.width>=p.width+32);assert.ok(plan.nameH>=p.nameH);}
   }
 });
+
+function smolApp(profile='smol-pre',count=3,n=1){
+  const a=app();
+  a.run(`fresh('match',${count});S.settings.ruleProfile='${profile}';S.settings.regN=${n};enforceRegulationSettings();beginSheetSet();`);
+  return a;
+}
+function rounds(a,rows){for(const row of rows)for(const points of row)a.run(`applyThrow(S.currentTeamIdx,${points})`);}
+test('custom turn limit counts individual throws, ends only after all have thrown, and undoes correctly',()=>{
+  const a=app();a.run('fresh(); S.settings.turnLimit=2;beginSheetSet();');
+  rounds(a,[[6,4],[1]]);
+  assert.equal(a.run('S.phase'),'playing');assert.equal(a.run('currentTurnNumber()'),2);
+  rounds(a,[[5]]);
+  assert.equal(a.run('S.phase'),'set_finished');assert.equal(a.run('S.lastSetWinnerId'),1);
+  a.run('undoLastThrow()');
+  assert.equal(a.run('S.phase'),'playing');assert.equal(a.run('S.teams[1].score'),4);assert.equal(a.run('S.currentTeamIdx'),1);
+  a.run('applyThrow(1,3)');assert.equal(a.run('S.lastSetWinnerId'),null);
+});
+test('S-möl 5-turn third-position 7-pin finish awards 14 points, persisted and undone',()=>{
+  const a=smolApp(); rounds(a,[[5,5,12],[5,5,12],[5,5,12],[5,5,7],[5,5]]);
+  a.run('applyThrow(2,7,true)');
+  assert.equal(a.run('smolStats(2).points'),14);
+  assert.equal(a.run('smolStats(0).points'),-2);
+  assert.deepEqual(a.json('getOrderDraft()'),[0,1,2]);
+  assert.equal(a.run('getPublicState().teams[2].tournamentPoints'),14);
+  const b=app(a.values.get('molkky_local_v3')); assert.equal(b.run('smolStats(2).points'),14);
+  b.run('undoLastThrow()');assert.equal(b.run('smolStats(2).points'),0);assert.equal(b.run('S.teams[2].score'),43);
+  b.run('applyThrow(2,7)');assert.equal(b.run('smolStats(2).points'),11);
+});
+test('S-möl 49-to-1 awards bonus and prior low score decides next order',()=>{
+  const a=smolApp();rounds(a,[[5,6,12],[5,6,12],[5,6,12],[5,6,12],[5,6,1],[5,6,1]]);
+  assert.equal(a.run('smolStats(2).points'),13);
+  assert.deepEqual(a.json('getOrderDraft()'),[0,1,2]);
+  a.run('nextSet()');assert.equal(a.run('smolStats(2).points'),13);
+});
+test('S-möl line check blocks throws only when first player reached 14 on turn two and penalty goes to both others',()=>{
+  const a=smolApp();rounds(a,[[7,8,9],[7,8,9]]);
+  assert.equal(a.run('pendingLine()'),true);a.run('applyThrow(0,12)');assert.equal(a.run('S.teams[0].history.length'),2);
+  a.run('setEndline(false)'); assert.equal(a.run('pendingLine()'),false);
+  rounds(a,[[12,8,9],[12,8,9],[12]]);
+  assert.equal(a.run('S.phase'),'set_finished');
+  assert.equal(a.run('smolStats(0).points'),9);
+  assert.equal(a.run('smolStats(1).points'),-1);
+  assert.equal(a.run('smolStats(2).points'),-1);
+  a.run('undoLastThrow()');assert.equal(a.run('S.sheetSet.endlineHasTwo'),false);
+});
+test('S-möl cap below 50 uses later thrower as tie-break, and 3 misses/low score penalties use independent items',()=>{
+  const a=smolApp();rounds(a,[[0,4,4],[0,4,4],[0,4,4]]);
+  for(let i=0;i<5;i++)rounds(a,[[4,4]]);
+  assert.equal(a.run('S.lastSetWinnerId'),2);assert.equal(a.run('smolStats(0).points'),-7);assert.equal(a.run('smolStats(2).points'),3);
+  assert.deepEqual(a.json('getOrderDraft()'),[0,1,2]);
+  a.run('setSmolLate(true)');assert.equal(a.run('smolStats(2).points'),1);a.run('setSmolLate(false)');assert.equal(a.run('smolStats(2).points'),3);
+});
+test('S-möl final two bursts eliminate with zero; opponent retains actual score; correction removes elimination',()=>{
+  const a=smolApp('smol-final',2);
+  rounds(a,[[12,1],[12,1],[12,1],[12,1],[3,1],[12,1],[12,1],[2]]);
+  assert.equal(a.run('S.phase'),'finished');assert.equal(a.run('S.winnerId'),1);assert.equal(a.run('S.teams[0].score'),0);
+  assert.equal(a.run('S.teams[1].score'),7);
+  a.run('applyReplayedSet(proposeScoreEdit(0,7,0))');assert.equal(a.run('S.phase'),'playing');assert.equal(a.run('S.teams[0].score'),49);
+  assert.equal(a.run('S.teams[0].isEliminated'),false);
+});
+test('S-möl final limit tie requires an explicit winner and persists across reload',()=>{
+  const a=smolApp('smol-final',2);
+  for(let i=0;i<12;i++)rounds(a,[[3,3]]);
+  assert.equal(a.run('pendingSmolTie()'),true);assert.equal(a.run('S.phase'),'playing');
+  const b=app(a.values.get('molkky_local_v3'));assert.equal(b.run('pendingSmolTie()'),true);
+  b.run('chooseSmolTie(1)');assert.equal(b.run('S.winnerId'),1);assert.equal(b.run('S.phase'),'finished');
+});
+test('S-möl 2-first preset disables turn cap and alternates order',()=>{
+  const a=smolApp('smol-final',2,2);assert.equal(a.run('turnLimit()'),0);assert.equal(a.run('burstLimit()'),2);
+  rounds(a,[[12,5],[12,5],[12,5],[12,5],[2]]);
+  assert.equal(a.run('S.phase'),'set_finished');assert.deepEqual(a.json('getOrderDraft()'),[1,0]);
+});
+test('S-möl profile setup restores standard rule defaults when deselected',()=>{
+  const a=app();a.run('S.phase="setup";switchRuleProfile("smol-pre")');assert.equal(a.run('turnLimit()'),8);
+  a.run('switchRuleProfile("smol-final");setSmolFirst(2)');assert.equal(a.run('S.settings.teamCount'),2);assert.equal(a.run('turnLimit()'),0);
+  a.run('switchRuleProfile("normal")');assert.equal(a.run('burstLimit()'),0);assert.equal(a.run('ruleOrder()'),'rotate');
+});
+test('S-möl optional event key totals previous matches by exact name and excludes current archived duplicate',()=>{
+  const a=smolApp();a.run(`S.settings.smolEvent='第31回';S.history=[{id:12,settings:{ruleProfile:'smol-pre',smolEvent:'第31回'},teams:[{id:4,name:'Team 2'}],setResults:[{scores:[{teamId:4,smol:{items:[{label:'50点上がり',points:5},{label:'投擲順',points:3}]}}]}],smolLate:true},{id:13,settings:{ruleProfile:'smol-pre',smolEvent:'other'},teams:[{id:2,name:'Team 2'}],setResults:[{scores:[{teamId:2,smol:{items:[{label:'50点上がり',points:5}]}}]}]}];`);
+  assert.equal(a.run('smolEventStats(S.teams[2]).points'),6);
+  a.run('S.archivedRecordId=12');assert.equal(a.run('smolEventStats(S.teams[2]).points'),0);
+});
+test('S-möl preliminary multiple bursts each cost 3 points without burst elimination',()=>{
+  const a=smolApp();rounds(a,[[12,4,4],[12,4,4]]);a.run('setEndline(true)');
+  rounds(a,[[12,4,4],[12,4,4],[3,4,4],[12,4,4],[12,4,4],[2,4,4]]);
+  assert.equal(a.run('S.lastSetWinnerId'),2);
+  assert.equal(a.run('S.teams[0].isEliminated'),false);assert.equal(a.run('smolStats(0).points'),-8);
+});
