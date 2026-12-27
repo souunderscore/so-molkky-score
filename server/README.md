@@ -106,7 +106,7 @@ DBルールでもgenerationを検証するため、無効化と同時進行し�
 
 ```sh
 node build-preview.mjs
-node --test tests/regression.cjs server/management.test.mjs server/scoring.test.mjs
+node --test tests/regression.cjs tests/sync-recovery.cjs server/management.test.mjs server/scoring.test.mjs server/firebase-store.test.mjs
 npm ci --prefix experiments/firebase-auth
 node --test server/auth-integration.test.mjs
 # 公式Database Emulator v4.11.2のjarとJavaを用意する
@@ -157,3 +157,9 @@ APIの初期設定・認証情報は既存のCloudflare Secretを保持して更
 control.inputNamesに正規化した名前→既存IDの対応を保存します。createまたはset-input-nameで予約し、設定後の変更は拒否します。廃棄時は同じcontrolトランザクションでretired:trueに置き換えてから、リンク・試合・アーカイブを削除します。予約名は再利用できません。
 
 scoring.permitは名前URLを内部IDへ解決し、無効・廃棄・保存版・世代のチェックを従来どおり行います。長いUUID＋キーの旧URLも維持します。名前URLのアクセスにはキーを要求しません。名前の管理テーブルは既存のprivate control配下なのでDBルールの変更はありません。
+
+## 同期エラー対策
+- Firebaseのサービス認証トークンはWorkerのisolate内メモリだけで保持し、有効期限の60秒前に再認証します（最大59分）。設定が変わった場合や401拒否時も更新します。別isolateで初回認証が必要な点は変わりません。リクエスト間で未完了のI/Oは共有しません。
+- 一時的な同期エラーは1秒・3秒・5秒後に再接続します。再接続では最初にinspectし、既存の操作IDと版を保持したまま未反映分を送信します。上限到達までは見出し行のみで通知し、以後は手動再接続と15秒ごとの確認を行います。
+- 競合・無効リンク・容量不足等は自動再試行の対象外です。サーバーへの未同期分を端末に保持します。初回接続未確認の入力、新規試合開始は引き続き安全側で制限します。
+- Workers Logsで `score_api_error` を検索すると、処理（operation）、エラー分類（reason / stage / kind）、上流HTTPステータス（upstreamStatus）を確認できます。追加ログにスコア、URL、リンク名、認証情報、上流応答本文は含めません。

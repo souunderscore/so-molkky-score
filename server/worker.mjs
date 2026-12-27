@@ -53,6 +53,19 @@ export default{
       const match=path.match(/^admin\/links\/([0-9a-f-]{36})\/(url|enable|disable|discard|select|rename|set-input-name)$/);
       if(match){if(request.method==='GET'&&match[2]==='url')return reply(await management.linkUrl(token,match[1]));if(request.method==='POST'&&match[2]!=='url')return reply(await management.editLink(token,match[1],match[2],body));}
       return reply({error:'NOT_FOUND'},404);
-    }catch(error){const code=safeErrors.has(error.message)?error.message:'SERVICE_UNAVAILABLE';return reply({error:code},code==='MANAGEMENT_LOGIN_REQUIRED'||code==='INVALID_CREDENTIAL'?401:code==='RATE_LIMITED'?429:code==='SERVICE_UNAVAILABLE'||code==='DB_PERMISSION_DENIED'||code==='NOT_CONFIGURED'||code==='COMMIT_UNKNOWN'?503:400);}
+    }catch(error){
+      const code=safeErrors.has(error.message)?error.message:'SERVICE_UNAVAILABLE';
+      const status=code==='MANAGEMENT_LOGIN_REQUIRED'||code==='INVALID_CREDENTIAL'?401:code==='RATE_LIMITED'?429:code==='SERVICE_UNAVAILABLE'||code==='DB_PERMISSION_DENIED'||code==='NOT_CONFIGURED'||code==='COMMIT_UNKNOWN'?503:400;
+      // Only allowlisted diagnostic dimensions; never log a URL, link ID,
+      // request body, score, provider response body or token.
+      if(status>=500||status===429){
+        const operation=url.pathname.match(/^\/api\/input\/[a-zA-Z0-9-]{1,36}\/(inspect|save|new|archive)$/)?.[1]||'management';
+        const stage=['firebase.auth','firebase.db.read','firebase.db.write','firebase.db.patch'].includes(error.stage)?error.stage:'worker';
+        const reason=['SERVICE_AUTH_FAILED','DB_UNAVAILABLE','NO_ETAG'].includes(error.message)?error.message:code;
+        const kind=['network','timeout','http','response','invalid_identity','missing_etag'].includes(error.failureKind)?error.failureKind:null;
+        console.warn(JSON.stringify({event:'score_api_error',operation,status,code,reason,stage,kind,upstreamStatus:Number.isInteger(error.upstreamStatus)?error.upstreamStatus:null}));
+      }
+      return reply({error:code},status);
+    }
   }
 };
