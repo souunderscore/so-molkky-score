@@ -349,7 +349,9 @@ function lineRequired(teams=S.teams) {
 function pendingLine() {return lineRequired()&&typeof S.sheetSet?.endlineHasTwo!=='boolean';}
 function setEndline(hasTwo) {
   if(stream?.active&&!stream.canEdit()||S.phase!=='playing'||!lineRequired())return;
-  S.sheetSet={...currentSetStart(),endlineHasTwo:!!hasTwo};saveState();render();
+  S.sheetSet={...currentSetStart(),endlineHasTwo:!!hasTwo};
+  const limited=resolveLimit();if(limited.ended){endSet(limited.winnerId);return;}
+  saveState();render();
 }
 function chooseSmolTie(id) {
   if(stream?.active&&!stream.canEdit()||S.phase!=='playing'||!pendingSmolTie()||!cappedLeaders().some(t=>t.id===id))return;
@@ -420,10 +422,11 @@ function compareSmol(a,b) {const x=smolStats(a.id),y=smolStats(b.id);return y.po
 function currentTurnNumber() {const n=(S.teams[S.currentTeamIdx]?.history?.length||0)+1;return turnLimit()?Math.min(turnLimit(),n):n;}
 function ruleOrder(settings=S.settings){return settings.orderRule||'rotate';}
 function enforceRegulationSettings() {
-  if(smolPre()){Object.assign(S.settings,{regMode:'match',regN:4,targetScore:50,maxMiss:3,turnLimit:8,burstLimit:0,orderRule:'low'});return;}
+  if(smolPre()){Object.assign(S.settings,{regMode:'match',regN:4,targetScore:50,maxMiss:3,burstLimit:0,orderRule:'low'});S.settings.turnLimit??=8;return;}
   if(smolFinal()){
     const n=S.settings.regN===2?2:1;
-    Object.assign(S.settings,{regMode:'first',regN:n,targetScore:50,maxMiss:3,turnLimit:n===2?0:12,burstLimit:2,orderRule:'manual'});
+    Object.assign(S.settings,{regMode:'first',regN:n,targetScore:50,maxMiss:3,burstLimit:2,orderRule:'manual'});
+    S.settings.turnLimit??=n===2?0:12;
     if(n===2)S.settings.teamCount=2;
     return;
   }
@@ -557,6 +560,7 @@ function applyThrow(teamIdx, points, gasha=false) {
     return;
   }
 
+  if(limitReached()&&pendingLine()){saveState();render();return;}
   const limited=resolveLimit();
   if(limited.ended){endSet(limited.winnerId);return;}
   // 同点の決勝Tは予選順位（必要なら寄せドロ）で勝者を指定。
@@ -1154,13 +1158,13 @@ function buildSetup() {
           </div>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;" class="form-group">
-          <div><label for="turn-limit">最大ターン数（0＝なし）</label><input id="turn-limit" type="number" min="0" max="999" value="${turnLimit()}" ${smolPre()||smolFinal()?'disabled':''}/></div>
+          <div><label for="turn-limit">最大ターン数（0＝なし）</label><input id="turn-limit" type="number" min="0" max="999" value="${turnLimit()}"/></div>
           <div><label for="burst-limit">バースト失格（0＝なし）</label><input id="burst-limit" type="number" min="0" max="99" value="${burstLimit()}" ${smolPre()||smolFinal()?'disabled':''}/></div>
         </div>
         <div class="form-group"><label for="order-rule">次セット投擲順</label><select id="order-rule" onchange="captureSetupInputs()" ${smolPre()||smolFinal()?'disabled':''}>
           ${[['rotate','通常（循環順）'],['low','前セットの低得点順'],['manual','手動で選択']].map(([v,l])=>`<option value="${v}" ${ruleOrder()===v?'selected':''}>${l}</option>`).join('')}
         </select></div>
-        ${smolFinal()?'<p class="member-note">1先：12ターン・勝ち抜け／順位決定戦。2先：決勝戦・ターン制限なし。同点時は予選順位等で勝者を選択。</p>':''}
+        ${smolFinal()?'<p class="member-note">1先：既定12ターン。2先：既定で制限なし。最大ターン数は手動変更できます。同点時は予選順位等で勝者を選択。</p>':''}
       </div>
     </div>
     <div class="start-actions">
@@ -1903,6 +1907,7 @@ function replayCurrentSet(events) {
     else if(alive.length===1) {if(!smolPre()&&!smolFinal()&&!burstLimit())alive[0].score=goal;winnerId=alive[0].id;ended=true;}
     else if(alive.length===0) {ended=true;winnerId=null;}
     if(!ended) {
+      if(limitReached(teams)&&lineRequired(teams)&&typeof meta.endlineHasTwo!=='boolean'){if(consumed<events.length)reason='エンドライン判定';break;}
       const capped=resolveLimit(teams);
       if(capped.ended){winnerId=capped.winnerId;ended=true;}
       else if(pendingSmolTie(teams)){if(consumed<events.length)reason='ターン制限';break;}
@@ -2474,7 +2479,10 @@ function onStartGame() {
 
 function setSmolFirst(value) {
   if(stream?.active&&!stream.canEdit()||S.phase!=='setup'||!smolFinal())return;
-  captureSetupInputs(); S.settings.regN=Number(value)===2?2:1;enforceRegulationSettings();ensureSetupTeams();saveState();render();
+  captureSetupInputs();
+  const n=Number(value)===2?2:1;
+  if(S.settings.regN!==n)S.settings.turnLimit=n===2?0:12;
+  S.settings.regN=n;enforceRegulationSettings();ensureSetupTeams();saveState();render();
 }
 function switchRuleProfile(profile) {
   if(stream?.active&&!stream.canEdit()||S.phase!=='setup')return;
@@ -2483,6 +2491,7 @@ function switchRuleProfile(profile) {
     Object.assign(S.settings,{ruleProfile:'normal',regMode:'match',regN:2,turnLimit:0,burstLimit:0,orderRule:'rotate'});
   }else{
     S.settings.ruleProfile=profile;S.settings.regN=profile==='smol-pre'?4:1;
+    S.settings.turnLimit=profile==='smol-pre'?8:12;
     if(profile==='smol-pre')S.settings.teamCount=3;
     enforceRegulationSettings();
   }

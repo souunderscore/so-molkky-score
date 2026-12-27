@@ -791,3 +791,35 @@ test('S-möl preliminary multiple bursts each cost 3 points without burst elimin
   assert.equal(a.run('S.lastSetWinnerId'),2);
   assert.equal(a.run('S.teams[0].isEliminated'),false);assert.equal(a.run('smolStats(0).points'),-8);
 });
+test('S-möl custom turn limit stays editable through setup rendering, saving and starting a match',()=>{
+  const a=app();a.run('S.phase="setup";switchRuleProfile("smol-pre")');
+  assert.equal(a.run('turnLimit()'),8);
+  assert.doesNotMatch(a.run('buildSetup()'),/<input[^>]*id="turn-limit"[^>]*disabled/);
+  a.inputs['game-name']={value:'予選テスト'};
+  a.inputs['turn-limit']={value:'0',disabled:false};
+  a.run('captureSetupInputs();buildSetup()');assert.equal(a.run('turnLimit()'),0);
+  const b=app(a.values.get('molkky_local_v3'));b.run('buildSetup()');assert.equal(b.run('turnLimit()'),0);
+  a.run('startGame()');assert.equal(a.run('turnLimit()'),0);
+  assert.equal(a.run('S.phase'),'playing');
+});
+test('S-möl final presets reset turn limit when 1/2-first changes but allow custom overrides afterward',()=>{
+  const a=app();a.run('S.phase="setup";switchRuleProfile("smol-final")');assert.equal(a.run('turnLimit()'),12);
+  a.run('setSmolFirst(2)');assert.equal(a.run('turnLimit()'),0);
+  a.inputs['game-name']={value:'決勝テスト'};a.inputs['turn-limit']={value:'15',disabled:false};
+  a.run('captureSetupInputs();buildSetup()');assert.equal(a.run('turnLimit()'),15);
+  assert.doesNotMatch(a.run('buildSetup()'),/<input[^>]*id="turn-limit"[^>]*disabled/);
+  a.run('setSmolFirst(1)');assert.equal(a.run('turnLimit()'),12);
+  // Simulate re-rendered input values.
+  a.inputs['turn-limit'].value='0';a.run('captureSetupInputs();startGame()');
+  assert.equal(a.run('turnLimit()'),0);assert.equal(a.run('S.settings.regN'),1);
+});
+test('S-möl two-turn cap still requires line confirmation before awarding points, including undo',()=>{
+  const a=smolApp();a.run('S.settings.turnLimit=2');
+  rounds(a,[[7,8,9],[7,8,9]]);
+  assert.equal(a.run('S.phase'),'playing');assert.equal(a.run('pendingLine()'),true);
+  a.run('setEndline(false)');assert.equal(a.run('S.phase'),'set_finished');
+  assert.equal(a.run('smolStats(1).points'),-3);assert.equal(a.run('smolStats(2).points'),0);
+  a.run('undoLastThrow()');assert.equal(a.run('S.phase'),'playing');
+  a.run('applyThrow(2,9)');assert.equal(a.run('pendingLine()'),true);
+  a.run('setEndline(true)');assert.equal(a.run('smolStats(2).points'),1);
+});
